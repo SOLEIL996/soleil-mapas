@@ -24,9 +24,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: plan
-        run: echo "ids=$(python3 indice.py plan)" >> "$GITHUB_OUTPUT"
+        run: |
+          ids=$(python3 indice.py plan)
+          echo "Estados: $ids"
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
       - name: Bajar México (OpenStreetMap)
-        run: curl -L --fail --retry 5 -o mexico.osm.pbf https://download.geofabrik.de/north-america/mexico-latest.osm.pbf
+        run: |
+          # Geofabrik y, si no responde, sus espejos
+          for u in \
+            https://download.geofabrik.de/north-america/mexico-latest.osm.pbf \
+            https://download.openstreetmap.fr/extracts/central-america/mexico.osm.pbf \
+            https://ftp5.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/north-america/mexico-latest.osm.pbf; do
+            echo "Probando $u"
+            if curl -L --fail --retry 4 --retry-all-errors --retry-delay 20 --connect-timeout 30 -o mexico.osm.pbf "$u"; then break; fi
+          done
+          test -s mexico.osm.pbf
+          ls -lh mexico.osm.pbf
       - uses: actions/upload-artifact@v4
         with:
           name: mexico-pbf
