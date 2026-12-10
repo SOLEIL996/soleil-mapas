@@ -1,0 +1,14 @@
+# Nunca se suben grabaciones de voz ni audio
+*.mp3
+*.wav
+*.m4a
+*.ogg
+*.aac
+*.flac
+# Archivos de trabajo (se publican como "Release", no en el repositorio)
+*.osm.pbf
+*.ldm
+*.ldm.gz
+*.geojson
+meta/
+__pycache__/

@@ -1,0 +1,103 @@
+# Mapas de rutas de Soleil para todo México: cada mes (y cuando quieras, con "Run workflow").
+# 1) baja el mapa de México de OpenStreetMap (Geofabrik) una sola vez
+# 2) recorta cada estado y arma sus calles para rutas (armar.py), varios estados a la vez
+# 3) publica todo en el Release "mapas" y actualiza regions.json (Soleil lo revisa y baja lo nuevo solo)
+name: Mapas de México
+
+on:
+  schedule:
+    - cron: "17 9 3 * *"      # día 3 de cada mes, 3:17 a. m. de México
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mapas
+  cancel-in-progress: false
+
+jobs:
+  bajar:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.plan.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: echo "ids=$(python3 indice.py plan)" >> "$GITHUB_OUTPUT"
+      - name: Bajar México (OpenStreetMap)
+        run: curl -L --fail --retry 5 -o mexico.osm.pbf https://download.geofabrik.de/north-america/mexico-latest.osm.pbf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mexico-pbf
+          path: mexico.osm.pbf
+          retention-days: 2
+          compression-level: 0
+
+  armar:
+    needs: bajar
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        id: ${{ fromJson(needs.bajar.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mexico-pbf
+      - name: Herramientas
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          pip install --quiet numpy
+      - name: Recortar ${{ matrix.id }}
+        run: |
+          python3 indice.py poly "${{ matrix.id }}" > region.geojson
+          osmium extract -p region.geojson -s complete_ways mexico.osm.pbf -o estado.osm.pbf --overwrite
+      - name: Armar calles para rutas
+        run: |
+          python3 armar.py "${{ matrix.id }}.ldm" estado.osm.pbf
+          gzip -9 -n "${{ matrix.id }}.ldm"
+          mkdir -p meta
+          python3 - <<'PY'
+          import hashlib, json, os
+          i = "${{ matrix.id }}"; f = i + ".ldm.gz"
+          h = hashlib.sha256(open(f, "rb").read()).hexdigest()
+          json.dump({"file": f, "size": os.path.getsize(f), "sha256": h}, open("meta/" + i + ".json", "w"))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ldm-${{ matrix.id }}
+          path: |
+            ${{ matrix.id }}.ldm.gz
+            meta/${{ matrix.id }}.json
+          retention-days: 2
+          compression-level: 0
+
+  publicar:
+    needs: armar
+    if: always() && needs.armar.result != 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ldm-*
+          merge-multiple: true
+      - name: Subir al Release "mapas"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view mapas >/dev/null 2>&1 || gh release create mapas --title "Mapas de rutas de Soleil" --notes "Se actualizan solos cada mes."
+          gh release upload mapas *.ldm.gz --clobber
+      - name: Índice
+        run: python3 indice.py index "${{ github.repository }}" > regions.json
+      - name: Guardar regions.json
+        run: |
+          git config user.name "soleil-mapas"
+          git config user.email "soleil-mapas@users.noreply.github.com"
+          git add regions.json
+          git commit -m "Mapas de $(date +%Y-%m)" || echo "sin cambios"
+          git push
